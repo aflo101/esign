@@ -34,3 +34,21 @@ SENDER-API-KEY.txt
 infra/.deploy-env
 infra/cdk.out/
 infra/node_modules/
+
+# --- git-harness-sync base ---
+.DS_Store
+secrets.env
+*.env
+.env
+.env.*
+*.pem
+*.key
+*.p12
+.sync-lock
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+!.env.example
