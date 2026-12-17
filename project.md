@@ -1,3 +1,11 @@
+---
+stage: live
+focus: idle
+move: mine
+next: ""
+description: "Self-hosted e-signature service (serverless, audit-log evidence)"
+icon: "✍️"
+---
 # esign — E-Signature Service
 
 Self-hosted DocuSign alternative. Sender uploads a PDF and places fields; the signer opens a
