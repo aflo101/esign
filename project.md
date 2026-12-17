@@ -2,7 +2,7 @@
 stage: live
 focus: idle
 move: mine
-next: ""
+next: "Commercially available MVP (multi-tenancy, acquisition trial, etc.) + go-to-market strategy"
 description: "Self-hosted e-signature service (serverless, audit-log evidence)"
 icon: "✍️"
 ---
