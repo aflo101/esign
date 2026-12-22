@@ -3,7 +3,7 @@
   "type": "module",
   "version": "0.1.0",
   "bin": { "esign-infra": "bin/app.js" },
-  "scripts": { "deploy": "cdk deploy", "diff": "cdk diff", "synth": "cdk synth" },
+  "scripts": { "deploy": "cdk deploy", "diff": "cdk diff", "synth": "cdk synth", "test": "node --test test/*.test.js" },
   "devDependencies": { "aws-cdk": "^2.1135.0" },
   "dependencies": { "aws-cdk-lib": "^2.230.0", "constructs": "^10.4.2" }
 }

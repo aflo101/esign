@@ -99,7 +99,8 @@ test('complete: ignores body sender_email/ownerEmail; identity comes from the se
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const d = await getDoc(id);
   assert.equal(d.ownerEmail, A.email); assert.equal(d.senderEmail, A.email);
-  assert.equal(d.accountId, 'testacct'); assert.equal(d.GSI1PK, `OWNER#${A.email}`);
+  assert.equal(d.accountId, A.accountId); assert.equal(d.GSI1PK, `OWNER#${A.email}`);
+  assert.equal(d.GSI2PK, `ACCT#${A.accountId}`);
   assert.equal((await t.call('GET', `/documents/${id}`, { auth: tokB })).status, 404);
 });
 
