@@ -2,7 +2,11 @@ import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from 
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import 'dotenv/config';
 
-export const s3 = new S3Client({ region: process.env.AWS_REGION });
+// S3_ENDPOINT points at a local S3 emulator in tests; unset in every deployed stack.
+export const s3 = new S3Client({
+  region: process.env.AWS_REGION,
+  ...(process.env.S3_ENDPOINT ? { endpoint: process.env.S3_ENDPOINT, forcePathStyle: true } : {}),
+});
 export const BUCKET = process.env.S3_BUCKET;
 
 // Presigned URLs keep PDF bytes out of the Lambda request/response path, which is capped

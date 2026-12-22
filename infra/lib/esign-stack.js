@@ -25,18 +25,26 @@ export class EsignStack extends Stack {
     super(scope, id, props);
 
     const { domainName, hostedZoneId, zoneName, sesFrom, sesReplyTo, senderName, configurationSet, legacySenderEmail } = props;
+    // Construct IDs are identical across stages: prod logical IDs must never change
+    // (a renamed Table would be a replacement of the RETAIN audit table).
+    const stage = props.stage ?? 'prod';
+    if (stage !== 'prod' && stage !== 'staging') throw new Error(`unknown stage: ${stage}`);
+    const isProd = stage === 'prod';
+    const ssmPrefix = props.ssmPrefix ?? (isProd ? '/esign' : '/esign-staging');
+    const frontendAssetPath = props.frontendAssetPath ?? FRONTEND_DIST;
 
     // --- Data ----------------------------------------------------------------
-    // RETAIN + PITR + deletion protection: this table IS the audit trail for executed
+    // Prod: RETAIN + PITR + deletion protection — this table IS the audit trail for executed
     // contracts. An accidental `cdk destroy` must not be able to erase it.
+    // Staging holds only test data, so it is disposable: `cdk destroy` removes it.
     const table = new ddb.Table(this, 'Table', {
       partitionKey: { name: 'PK', type: ddb.AttributeType.STRING },
       sortKey: { name: 'SK', type: ddb.AttributeType.STRING },
       billingMode: ddb.BillingMode.PAY_PER_REQUEST,
       timeToLiveAttribute: 'ttl',
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
-      deletionProtection: true,
-      removalPolicy: RemovalPolicy.RETAIN,
+      deletionProtection: isProd,
+      removalPolicy: isProd ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
     });
 
     // Per-sender listing ("My documents"): DOC items carry GSI1PK=OWNER#<email>,
@@ -48,13 +56,24 @@ export class EsignStack extends Stack {
       projectionType: ddb.ProjectionType.ALL,
     });
 
+    // Per-account listing: DOC items carry GSI2PK=ACCT#<accountId>, GSI2SK=createdAt, so access
+    // can move from the sending email to the account. Additive, in place, like GSI1.
+    table.addGlobalSecondaryIndex({
+      indexName: 'GSI2',
+      partitionKey: { name: 'GSI2PK', type: ddb.AttributeType.STRING },
+      sortKey: { name: 'GSI2SK', type: ddb.AttributeType.STRING },
+      projectionType: ddb.ProjectionType.ALL,
+    });
+
     // Versioned so a signed PDF can never be silently replaced or lost.
+    // Staging's PDFs are test data: emptied and deleted with the stack.
     const docs = new s3.Bucket(this, 'Docs', {
       encryption: s3.BucketEncryption.S3_MANAGED,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       enforceSSL: true,
       versioned: true,
-      removalPolicy: RemovalPolicy.RETAIN,
+      removalPolicy: isProd ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
+      autoDeleteObjects: !isProd,
       cors: [{
         allowedOrigins: [`https://${domainName}`, 'http://localhost:5173'],
         allowedMethods: [s3.HttpMethods.GET, s3.HttpMethods.PUT, s3.HttpMethods.HEAD],
@@ -81,13 +100,16 @@ export class EsignStack extends Stack {
 
     // --- Secrets (Parameter Store, not Secrets Manager: $0 vs $0.40/secret/mo) ---
     const jwtSecret = ssm.StringParameter.fromSecureStringParameterAttributes(this, 'JwtSecret', {
-      parameterName: '/esign/jwt-secret',
+      parameterName: `${ssmPrefix}/jwt-secret`,
     });
-    const senderPassword = ssm.StringParameter.fromSecureStringParameterAttributes(this, 'SenderPassword', {
-      parameterName: '/esign/sender-password',
-    });
+    // Only stacks with a legacy sender have this param; never reference one that doesn't exist.
+    const senderPassword = legacySenderEmail
+      ? ssm.StringParameter.fromSecureStringParameterAttributes(this, 'SenderPassword', {
+        parameterName: `${ssmPrefix}/sender-password`,
+      })
+      : undefined;
     const originSecret = ssm.StringParameter.fromSecureStringParameterAttributes(this, 'OriginSecret', {
-      parameterName: '/esign/origin-secret',
+      parameterName: `${ssmPrefix}/origin-secret`,
     });
 
     // --- Compute -------------------------------------------------------------
@@ -112,19 +134,19 @@ export class EsignStack extends Stack {
         SENDER_NAME: senderName,
         // Cutover only: the legacy shared-password login issues a session for this user.
         // Remove together with SENDER_PASSWORD_PARAM once magic-link login is proven.
-        LEGACY_SENDER_EMAIL: legacySenderEmail,
+        ...(legacySenderEmail && { LEGACY_SENDER_EMAIL: legacySenderEmail }),
         JWT_SECRET_PARAM: jwtSecret.parameterName,
-        SENDER_PASSWORD_PARAM: senderPassword.parameterName,
+        ...(senderPassword && { SENDER_PASSWORD_PARAM: senderPassword.parameterName }),
         ORIGIN_SECRET_PARAM: originSecret.parameterName,
       },
       // Caps blast radius if the public signer routes are ever hammered.
-      reservedConcurrentExecutions: 20,
+      reservedConcurrentExecutions: isProd ? 20 : 5,
     });
 
     table.grantReadWriteData(fn);
     docs.grantReadWrite(fn);
     jwtSecret.grantRead(fn);
-    senderPassword.grantRead(fn);
+    senderPassword?.grantRead(fn);
     originSecret.grantRead(fn);
     // SendRawEmail as well as SendEmail: this service sends raw MIME (to attach the signed
     // PDF + evidence package), and SESv2 authorizes that under ses:SendRawEmail.
@@ -177,8 +199,10 @@ function handler(event) {
 }`),
     });
 
+    // Each stage has its own origin secret, matching its own <ssmPrefix>/origin-secret.
+    const originHeader = isProd ? process.env.ESIGN_ORIGIN_SECRET : process.env.ESIGN_STAGING_ORIGIN_SECRET;
     const apiOrigin = new origins.FunctionUrlOrigin(fnUrl, {
-      customHeaders: { 'x-esign-origin': process.env.ESIGN_ORIGIN_SECRET || 'SET_AT_DEPLOY' },
+      customHeaders: { 'x-esign-origin': originHeader || 'SET_AT_DEPLOY' },
     });
 
     // Explicit allowlist, not a managed all-viewer policy, for two reasons:
@@ -245,7 +269,7 @@ function handler(event) {
     });
 
     new s3deploy.BucketDeployment(this, 'SiteDeploy', {
-      sources: [s3deploy.Source.asset(FRONTEND_DIST)],
+      sources: [s3deploy.Source.asset(frontendAssetPath)],
       destinationBucket: site,
       distribution,
       distributionPaths: ['/*'],

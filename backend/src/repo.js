@@ -8,11 +8,14 @@
 //   DOC#<id>        FLD#<order>#<uuid>                   placed field
 //   DOC#<id>        META                                 document
 //   TOK#<token>     META                                 signing token (Phase 4, TTL'd)
-//   USER#<email>    META                                 sender account (invite-only)
+//   ACCT#<id>       META                                 account (name, plan) — the tenant
+//   USER#<email>    META                                 user (invite-only): accountId + role owner|member
 //   APIKEY#<sha256> META                                 script API key (hash only)
 //   LOGIN#<sha256>  META                                 magic-link token (hash only, TTL'd)
 //
 // GSI1 (GSI1PK, GSI1SK) indexes a sender's documents: OWNER#<email> / createdAt.
+// GSI2 (GSI2PK, GSI2SK) indexes an account's documents: ACCT#<accountId> / createdAt.
+// Access is decided by account (GSI2 + doc.accountId); GSI1 is kept for per-sender views.
 //
 // SK prefixes sort EVT < FLD < META, so the Query result is partitioned in code.
 // Event SKs use fixed-width epoch millis + a monotonic counter: sequential writes inside
@@ -30,8 +33,12 @@ import 'dotenv/config';
 const TABLE = process.env.DDB_TABLE || 'esign-dev';
 
 let docClient = null;
+// DDB_ENDPOINT points at DynamoDB Local in tests/CI; unset in every deployed stack.
 const db = () => (docClient ||= DynamoDBDocumentClient.from(
-  new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' }),
+  new DynamoDBClient({
+    region: process.env.AWS_REGION || 'us-east-1',
+    ...(process.env.DDB_ENDPOINT ? { endpoint: process.env.DDB_ENDPOINT } : {}),
+  }),
   { marshallOptions: { removeUndefinedValues: true } },
 ));
 
@@ -81,8 +88,9 @@ export async function createDocument({ id, filename, originalHash, s3KeyOriginal
     id, filename, originalHash, s3KeyOriginal,
     senderEmail: senderEmail || null,
     ownerEmail: owner, accountId: accountId || null,
-    // Sparse GSI keys: a doc with no owner is simply absent from every sender's list.
+    // Sparse GSI keys: a doc with no owner/account is simply absent from every list.
     ...(owner ? { GSI1PK: `OWNER#${owner}`, GSI1SK: createdAt } : {}),
+    ...(accountId ? { GSI2PK: `ACCT#${accountId}`, GSI2SK: createdAt } : {}),
     signerEmail: null, signedHash: null, s3KeySigned: null,
     tokenNonce: null, status: 'uploaded',
     createdAt,
@@ -159,6 +167,17 @@ export async function listDocumentsByOwner(email) {
     TableName: TABLE, IndexName: 'GSI1',
     KeyConditionExpression: 'GSI1PK = :pk',
     ExpressionAttributeValues: { ':pk': `OWNER#${String(email).toLowerCase()}` },
+    ScanIndexForward: false,
+  });
+}
+
+/** An account's documents, newest first, via GSI2. Drains pagination. */
+export async function listDocumentsByAccount(accountId) {
+  if (!accountId) return [];
+  return queryAll({
+    TableName: TABLE, IndexName: 'GSI2',
+    KeyConditionExpression: 'GSI2PK = :pk',
+    ExpressionAttributeValues: { ':pk': `ACCT#${accountId}` },
     ScanIndexForward: false,
   });
 }
@@ -342,7 +361,32 @@ export async function getUser(email) {
   return Item || null;
 }
 
-export async function putUser({ email, name, accountId, role = 'sender', disabled = false }) {
+// --- accounts ----------------------------------------------------------------
+
+export const ROLES = ['owner', 'member'];
+/** Pre-accounts users carry 'sender'/'admin'; each was alone in its account, so: owner. */
+export const normRole = (r) => (r === 'member' ? 'member' : 'owner');
+
+export async function createAccount({ id, name, plan = 'free' }) {
+  const item = {
+    PK: `ACCT#${id}`, SK: 'META', entity: 'account',
+    id, name, plan, createdAt: new Date().toISOString(),
+  };
+  await db().send(new PutCommand({
+    TableName: TABLE, Item: item, ConditionExpression: 'attribute_not_exists(PK)',
+  }));
+  return item;
+}
+
+export async function getAccount(id) {
+  const { Item } = await db().send(new GetCommand({
+    TableName: TABLE, Key: { PK: `ACCT#${id}`, SK: 'META' }, ConsistentRead: true,
+  }));
+  return Item || null;
+}
+
+export async function putUser({ email, name, accountId, role = 'member', disabled = false }) {
+  if (!ROLES.includes(role)) throw new Error(`role must be one of ${ROLES.join('|')}`);
   const item = {
     PK: `USER#${normEmail(email)}`, SK: 'META', entity: 'user',
     email: normEmail(email), name, accountId, role, disabled,

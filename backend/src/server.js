@@ -82,7 +82,9 @@ const MAGIC_LINK_TTL_MS = 15 * 60 * 1000;
 const SESSION_TTL = '12h';
 const normEmail = (e) => String(e ?? '').trim().toLowerCase();
 
-const senderOf = (user) => ({ email: user.email, name: user.name, accountId: user.accountId });
+const senderOf = (user) => ({
+  email: user.email, name: user.name, accountId: user.accountId || null, role: repo.normRole(user.role),
+});
 const signSession = (user) => jwt.sign(
   { role: 'sender', sub: user.email, name: user.name, acct: user.accountId },
   process.env.JWT_SECRET, { expiresIn: SESSION_TTL },
@@ -116,7 +118,8 @@ async function authenticate(req) {
     const user = await repo.getUser(DEV_SENDER_EMAIL).catch(() => null);
     return user && !user.disabled
       ? senderOf(user)
-      : { email: DEV_SENDER_EMAIL, name: user?.name || DEV_SENDER_EMAIL, accountId: user?.accountId || null };
+      // Unseeded dev user: a private per-email account, so local dev needs no seeding.
+      : { email: DEV_SENDER_EMAIL, name: user?.name || DEV_SENDER_EMAIL, accountId: user?.accountId || `dev-${DEV_SENDER_EMAIL}`, role: 'owner' };
   }
   return null;
 }
@@ -133,12 +136,15 @@ async function requireSender(req, res, next) {
   }
 }
 
-// Load a document the caller owns. 404 — not 403 — for both missing and not-yours, so
-// document ids can't be probed for existence. Docs without ownerEmail are inaccessible
-// until the backfill script assigns them. Sends the response itself and returns null.
+// Load a document in the caller's account. 404 — not 403 — for both missing and not-yours,
+// so document ids can't be probed for existence. Access is by ACCOUNT, not sender email:
+// every user of an account (owner or member) sees the account's documents, and no other
+// account's. A doc or user without an accountId matches nothing, so pre-accounts records
+// stay locked until backfill-accounts.js stamps them. Sends the response itself and
+// returns null.
 async function loadOwnedDoc(req, res, opts) {
   const doc = await repo.getDocument(req.params.id, opts);
-  if (!doc || !doc.ownerEmail || doc.ownerEmail !== req.sender.email) {
+  if (!doc || !doc.accountId || !req.sender.accountId || doc.accountId !== req.sender.accountId) {
     res.status(404).json({ error: 'not found' });
     return null;
   }
@@ -162,7 +168,7 @@ app.get('/auth/status', async (req, res) => {
 });
 
 app.get('/auth/me', requireSender, (req, res) => {
-  res.json({ email: req.sender.email, name: req.sender.name, accountId: req.sender.accountId });
+  res.json({ email: req.sender.email, name: req.sender.name, accountId: req.sender.accountId, role: req.sender.role });
 });
 
 // Always 200 {ok:true}: the response must not reveal whether an address has an account.
@@ -744,7 +750,7 @@ const wireDoc = (d) => ({
 
 app.get('/documents', requireSender, async (req, res) => {
   try {
-    const docs = await repo.listDocumentsByOwner(req.sender.email);
+    const docs = await repo.listDocumentsByAccount(req.sender.accountId);
     res.json({ documents: docs.map(wireDoc) });
   } catch (e) {
     console.error(e);

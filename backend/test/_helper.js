@@ -34,7 +34,10 @@ export async function boot(overrides = {}) {
 
   const server = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
-  const raw = DynamoDBDocumentClient.from(new DynamoDBClient({ region: process.env.AWS_REGION }));
+  const raw = DynamoDBDocumentClient.from(new DynamoDBClient({
+    region: process.env.AWS_REGION,
+    ...(process.env.DDB_ENDPOINT ? { endpoint: process.env.DDB_ENDPOINT } : {}),
+  }));
   const TABLE = repo.TABLE;
   const pks = new Set();
   const rlIps = new Set(); // per-IP rate-limit buckets we touched (name#ip)
@@ -59,21 +62,30 @@ export async function boot(overrides = {}) {
   const uniq = () => crypto.randomBytes(6).toString('hex');
   const email = (tag = 't') => `${tag}-${uniq()}@test.invalid`;
 
-  async function makeUser({ name = 'Test User', disabled = false, tag } = {}) {
+  // Each user gets their OWN account unless one is passed in (to model teammates).
+  async function makeAccount({ name = 'Test Account', plan = 'free' } = {}) {
+    const id = `acct_test_${uniq()}`;
+    await repo.createAccount({ id, name, plan });
+    pks.add(`ACCT#${id}`);
+    return id;
+  }
+  async function makeUser({ name = 'Test User', disabled = false, tag, accountId, role = 'owner' } = {}) {
     const e = email(tag);
-    await repo.putUser({ email: e, name, accountId: 'testacct', role: 'sender', disabled });
+    const acct = accountId || await makeAccount({ name: `${name}'s account` });
+    await repo.putUser({ email: e, name, accountId: acct, role, disabled });
     pks.add(`USER#${e}`);
-    return { email: e, name };
+    return { email: e, name, accountId: acct, role };
   }
   async function signJwt(user) {
     const { default: jwt } = await import('jsonwebtoken');
-    return jwt.sign({ role: 'sender', sub: user.email, name: user.name, acct: 'testacct' }, 'test-secret', { expiresIn: '1h' });
+    return jwt.sign({ role: 'sender', sub: user.email, name: user.name, acct: user.accountId }, 'test-secret', { expiresIn: '1h' });
   }
   async function makeDoc(owner, extra = {}) {
     const id = crypto.randomUUID();
     await repo.createDocument({
       id, filename: `t-${id.slice(0, 6)}.pdf`, originalHash: 'x', s3KeyOriginal: `documents/${id}/original.pdf`,
-      senderEmail: owner?.email ?? null, ownerEmail: owner?.email ?? null, accountId: 'testacct',
+      senderEmail: owner?.email ?? null, ownerEmail: owner?.email ?? null, accountId: owner?.accountId ?? null,
+      ...extra,
     });
     pks.add(`DOC#${id}`);
     return id;
@@ -119,5 +131,5 @@ export async function boot(overrides = {}) {
     return m ? m[1] : null;
   }
 
-  return { repo, call, email, makeUser, makeDoc, signJwt, cleanup, track, trackExtra, captureMagicToken, raw, TABLE };
+  return { repo, call, email, makeAccount, makeUser, makeDoc, signJwt, cleanup, track, trackExtra, captureMagicToken, raw, TABLE };
 }

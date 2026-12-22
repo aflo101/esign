@@ -19,6 +19,9 @@ export function parseArgs(required) {
 }
 
 export function ddbDoc() {
-  return DynamoDBDocumentClient.from(new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' }),
+  return DynamoDBDocumentClient.from(new DynamoDBClient({
+    region: process.env.AWS_REGION || 'us-east-1',
+    ...(process.env.DDB_ENDPOINT ? { endpoint: process.env.DDB_ENDPOINT } : {}),
+  }),
     { marshallOptions: { removeUndefinedValues: true } });
 }

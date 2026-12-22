@@ -69,10 +69,21 @@ the DynamoDB table, ACM cert, and the Route 53 record.
 cd frontend && npm ci && npm run build     # CDK ships frontend/dist to the site bucket
 cd ../infra
 set -a && . ./.deploy-env && set +a
-npx cdk deploy --require-approval never
+npx cdk deploy EsignStack --require-approval never
 ```
 
+The app now holds two stacks, so `cdk deploy` (and `diff`/`synth`) need a stack name —
+`EsignStack` is prod. A bare `cdk deploy` errors out instead of deploying.
+
 First deploy takes ~8 minutes (CloudFront). Subsequent deploys are seconds to ~3 minutes.
+
+**This release adds GSI2** (`GSI2PK`/`GSI2SK`, the per-account document listing). Like GSI1 it
+is an in-place, additive index add — no table replacement; the table stays RETAIN +
+deletion-protected. It backfills for a few minutes after deploy. `npx cdk diff EsignStack`
+should show only the new index on `Table`.
+
+`cd infra && npm test` synthesizes both stacks and checks the guard rails (prod table logical
+ID, RETAIN/deletion protection, per-stage SSM params). Run it before any deploy.
 
 ### Verify after deploy
 
@@ -87,6 +98,33 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST $B/api/documents/init \
 
 Also confirm the Lambda Function URL rejects direct calls (403) — that proves the origin
 secret is doing its job and the function isn't publicly addressable.
+
+---
+
+## Staging
+
+Stack: `EsignStagingStack`, same account/region, at `esign-staging.rippleconsultingservices.com`.
+Its own table, buckets, Lambda and CloudFront — nothing is shared with prod. It is **disposable**:
+the table has no deletion protection and `cdk destroy EsignStagingStack` deletes the table and
+empties the docs bucket. No legacy password login (no `/esign-staging/sender-password`,
+no `LEGACY_SENDER_EMAIL`) — magic link only.
+
+One-time, SSM Parameter Store (SecureString):
+```
+/esign-staging/jwt-secret      long random (NOT the prod value)
+/esign-staging/origin-secret   shared secret CloudFront sends as x-esign-origin
+```
+
+Deploy (frontend built as for prod):
+```bash
+cd infra
+ESIGN_STAGING_ORIGIN_SECRET=<same value as /esign-staging/origin-secret> \
+  npx cdk deploy EsignStagingStack
+```
+
+Seed users with the same `backend/scripts/` against the staging table (`TableName` output of
+`EsignStagingStack`). Mail still goes out through the real SES identity — **only send to
+addresses you control.**
 
 ---
 

@@ -66,6 +66,12 @@ past DynamoDB's 1MB page cap.
 | `DOC#<id>` | `META` | document |
 | `TOK#<token>` | `META` | signing token (TTL'd) |
 | `RL#<bucket>#<window>` | `META` | rate-limit counter (TTL'd) |
+| `ACCT#<id>` | `META` | account (name, plan) — the tenant |
+| `USER#<email>` | `META` | user: `accountId` + role `owner`/`member` |
+
+Access is by account: a document is visible to every user whose `accountId` matches the
+document's, and to no one else. GSI2 (`ACCT#<accountId>` / `createdAt`) lists an account's
+documents; GSI1 (`OWNER#<email>` / `createdAt`) is kept for per-sender views.
 
 SK prefixes sort `EVT < FLD < META`. Event SKs use fixed-width epoch millis plus a monotonic
 counter — sequential writes inside one invocation can share a millisecond, and a bare
