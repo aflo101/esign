@@ -30,8 +30,12 @@ import 'dotenv/config';
 const TABLE = process.env.DDB_TABLE || 'esign-dev';
 
 let docClient = null;
+// DDB_ENDPOINT points at DynamoDB Local in tests/CI; unset in every deployed stack.
 const db = () => (docClient ||= DynamoDBDocumentClient.from(
-  new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' }),
+  new DynamoDBClient({
+    region: process.env.AWS_REGION || 'us-east-1',
+    ...(process.env.DDB_ENDPOINT ? { endpoint: process.env.DDB_ENDPOINT } : {}),
+  }),
   { marshallOptions: { removeUndefinedValues: true } },
 ));
 

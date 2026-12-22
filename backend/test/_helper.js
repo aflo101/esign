@@ -34,7 +34,10 @@ export async function boot(overrides = {}) {
 
   const server = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
-  const raw = DynamoDBDocumentClient.from(new DynamoDBClient({ region: process.env.AWS_REGION }));
+  const raw = DynamoDBDocumentClient.from(new DynamoDBClient({
+    region: process.env.AWS_REGION,
+    ...(process.env.DDB_ENDPOINT ? { endpoint: process.env.DDB_ENDPOINT } : {}),
+  }));
   const TABLE = repo.TABLE;
   const pks = new Set();
   const rlIps = new Set(); // per-IP rate-limit buckets we touched (name#ip)
